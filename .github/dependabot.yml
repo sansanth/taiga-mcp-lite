@@ -1,0 +1,10 @@
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # mcp 2 renamed FastMCP; this uses the 1.x API.
+      - dependency-name: mcp
+        update-types: ["version-update:semver-major"]
