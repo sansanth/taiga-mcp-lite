@@ -1,17 +1,46 @@
 [project]
 name = "taiga-mcp-lite"
 version = "0.1.0"
-description = "A small stdio MCP server for Taiga: list issues, read one with comments and screenshots, comment, change status, assign."
+description = "A small stdio MCP server for Taiga: list, read, create, comment on, move and assign issues, user stories and tasks."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Sandhu Santhakumar", email = "code@sandhu.sh" }]
 requires-python = ">=3.12"
 # mcp 2 renamed FastMCP; this uses the 1.x API.
-dependencies = ["mcp>=1.30,<2", "httpx>=0.27", "python-dotenv>=1.0"]
+dependencies = ["mcp>=1.30,<2", "httpx>=0.27", "pydantic>=2.11", "python-dotenv>=1.0"]
+keywords = ["mcp", "model-context-protocol", "taiga", "issue-tracker", "user-stories", "project-management"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Bug Tracking",
+]
+
+[project.scripts]
+taiga-mcp-lite = "taiga_mcp:main"
+
+[project.urls]
+Homepage = "https://github.com/sansanth/taiga-mcp-lite"
+Issues = "https://github.com/sansanth/taiga-mcp-lite/issues"
+Changelog = "https://github.com/sansanth/taiga-mcp-lite/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["pytest>=8", "pytest-asyncio>=0.24"]
 
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["taiga_mcp.py"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["taiga_mcp.py", "test_taiga_mcp.py", "README.md", "CHANGELOG.md", "LICENSE"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-
-[tool.uv]
-package = false

@@ -28,3 +28,13 @@ jobs:
           enable-cache: true  # keyed on uv.lock, the OS and the Python version
       - run: uv sync --locked
       - run: uv run pytest
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv build
+      - run: uvx twine check dist/*
+      # With nothing on stdin the server starts and exits.
+      - run: uvx --from dist/*.whl taiga-mcp-lite < /dev/null
