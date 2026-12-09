@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sansanth/taiga-mcp-lite",
+  "title": "Taiga",
+  "description": "Read, create, update, comment on and attach files to Taiga issues, user stories and tasks.",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/sansanth/taiga-mcp-lite",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/sansanth/taiga-mcp-lite",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "taiga-mcp-lite",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "TAIGA_BASE_URL",
+          "description": "The Taiga site, or its /api/v1; https://api.taiga.io for Taiga's own cloud",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "TAIGA_USERNAME",
+          "description": "A Taiga username or email",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "TAIGA_PASSWORD",
+          "description": "That account's password",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "TAIGA_READ_ONLY",
+          "description": "1 to leave out the tools that write",
+          "isRequired": false,
+          "format": "boolean"
+        }
+      ]
+    }
+  ]
+}
