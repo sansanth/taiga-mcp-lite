@@ -1,7 +1,7 @@
 [project]
 name = "taiga-mcp-lite"
 version = "0.1.0"
-description = "A small stdio MCP server for Taiga: list, read, create, comment on, move and assign issues, user stories and tasks."
+description = "A small stdio MCP server for Taiga: list, read, create, comment on, move, assign, update and attach files to issues, user stories and tasks."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -28,8 +28,12 @@ Homepage = "https://github.com/sansanth/taiga-mcp-lite"
 Issues = "https://github.com/sansanth/taiga-mcp-lite/issues"
 Changelog = "https://github.com/sansanth/taiga-mcp-lite/blob/main/CHANGELOG.md"
 
+[project.optional-dependencies]
+# Shrinks screenshots in get_item before they reach the client.
+images = ["pillow>=11"]
+
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+dev = ["pillow>=11", "pytest>=8", "pytest-asyncio>=0.24"]
 
 [build-system]
 requires = ["hatchling>=1.26"]
