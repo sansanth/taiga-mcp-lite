@@ -1,6 +1,10 @@
 """The tools against a fake Taiga: what each sends, and that a stale login is renewed once."""
 
+import io
 import json
+import sys
+from email.parser import BytesParser
+from email.policy import HTTP
 from types import SimpleNamespace
 
 import httpx
@@ -10,7 +14,7 @@ import taiga_mcp
 
 
 def statuses(*names, closed):
-    return [{"id": n, "name": name, "is_closed": name in closed} for n, name in enumerate(names, 1)]
+    return [{"id": n, "name": name, "is_closed": name in closed, "order": n} for n, name in enumerate(names, 1)]
 
 
 def member(id, name, username, is_active=True):
@@ -23,7 +27,8 @@ WEB = {
     # Taiga's default issue statuses include two closed ones.
     "issue_statuses": statuses("New", "Ready for test", "Closed", "Rejected", closed=("Closed", "Rejected")),
     "us_statuses": statuses("New", "Ready", "Done", closed=("Done",)), "task_statuses": statuses("New", "Closed", closed=("Closed",)),
-    "issue_types": [{"id": 1, "name": "Bug"}], "severities": [{"id": 1, "name": "Minor"}], "priorities": [{"id": 1, "name": "High"}],
+    "issue_types": [{"id": 1, "name": "Bug"}], "severities": [{"id": 1, "name": "Minor"}, {"id": 2, "name": "Critical"}],
+    "priorities": [{"id": 1, "name": "High"}, {"id": 2, "name": "Low"}],
     "milestones": [{"id": 1, "name": "Sprint 9"}],
     "members": [
         member(5, "John Carver", "john"), member(6, "Adam Hollis", "hollis"), member(7, "Adam Brierley", "adamb"),
@@ -44,14 +49,17 @@ ITEM = {
 ISSUE = {**ITEM, "id": 1028, "ref": 42, "type": 1, "severity": 1, "priority": 1}
 STORY = {
     **ITEM, "id": 300, "ref": 50, "subject": "Checkout", "milestone": 1, "assigned_to": 5, "assigned_users": [5, 9],
-    "assigned_to_extra_info": {"full_name_display": "John Carver"},
+    "assigned_to_extra_info": {"full_name_display": "John Carver"}, "total_comments": 0,
 }
 TASK = {**ITEM, "id": 400, "ref": 51, "subject": "Card form", "user_story_extra_info": {"ref": 50, "subject": "Checkout"}}
 ISSUES = [
-    {**ISSUE, "ref": 41, "subject": "Login slow", "assigned_to": 11, "assigned_to_extra_info": {"full_name_display": "Ned Ashby"}},
-    {**ISSUE, "ref": 40, "subject": "Typo on home"},
-    {**ISSUE, "ref": 39, "subject": "Old bug", "status": 3, "status_extra_info": {"name": "Closed"}},
-    {**ISSUE, "ref": 38, "subject": "Not a bug", "status": 4, "status_extra_info": {"name": "Rejected"}},
+    {
+        **ISSUE, "id": 1041, "ref": 41, "subject": "Login slow", "assigned_to": 11, "assigned_to_extra_info": {"full_name_display": "Ned Ashby"},
+        "modified_date": "2026-12-02T08:00:00Z",
+    },
+    {**ISSUE, "id": 1040, "ref": 40, "subject": "Typo on home"},
+    {**ISSUE, "id": 1039, "ref": 39, "subject": "Old bug", "status": 3, "status_extra_info": {"name": "Closed"}},
+    {**ISSUE, "id": 1038, "ref": 38, "subject": "Not a bug", "status": 4, "status_extra_info": {"name": "Rejected"}},
 ]
 ITEMS = {("issues", 22): ISSUES, ("issues", 4): ISSUES[:1], ("issues", 99): ISSUES[:1], ("userstories", 22): [STORY], ("tasks", 22): [TASK]}
 ATTACHMENTS = [
@@ -59,6 +67,55 @@ ATTACHMENTS = [
     {"name": "mic.png", "size": None, "url": "https://media.example.com/attachments/mic.png?token=abc"},
 ]
 REFS = {42: {"issue": 1028}, 50: {"us": 300}, 51: {"task": 400}, 60: {"epic": 1}}
+
+
+def entry(id, when, user, comment="", diff=None, edited=None, deleted=None):
+    """A history entry as Taiga 6 gives it: ids are UUIDs there, and values_diff holds names, not ids."""
+    pk, name = user
+    return {
+        "id": id, "created_at": when, "user": {"pk": pk, "name": name}, "type": 1, "values_diff": diff or {}, "comment": comment,
+        "edit_comment_date": edited, "delete_comment_date": deleted, "diff": {"description": ["<p>raw</p>", "<p>blob</p>"]},
+    }
+
+
+JOHN, ADAM = (5, "John Carver"), (6, "Adam Hollis")  # John is the account the tools log in as
+HISTORY = {
+    "history/issue/1028": [
+        entry("c2", "2026-11-22T09:30:00Z", ADAM, "Fixed?", edited="2026-11-22T10:00:00Z"),
+        entry("h4", "2026-11-23T10:00:00Z", JOHN, "Old note", deleted="2026-11-23T11:00:00Z"),
+        entry("h3", "2026-11-20T10:00:00Z", ADAM, diff={"status": ["New", "Ready for test"], "assigned_to": [None, "John Carver"]}),
+        entry("c1", "2026-11-21T08:00:00Z", JOHN, "Seen on dev."),
+        entry("h5", "2026-11-24T10:00:00Z", ADAM, diff={"description_diff": "x", "attachments": {"new": [], "changed": [], "deleted": []}}),
+    ],
+    "history/issue/1041": [
+        entry("a1", "2026-11-24T09:00:00Z", ADAM, "Slow for me too."),
+        entry("a2", "2026-11-25T14:05:00Z", JOHN, "Reopened: still slow."),
+        entry("a3", "2026-11-26T08:00:00Z", JOHN, "Withdrawn", deleted="2026-11-26T09:00:00Z"),
+        entry("a4", "2026-11-27T08:00:00Z", JOHN, diff={"status": ["Closed", "New"]}),
+    ],
+    "history/userstory/300": [
+        entry("s1", "2026-11-22T08:00:00Z", JOHN, diff={"assigned_users": ["John Carver", "John Carver, Ann Lee"], "assigned_to": ["John Carver", "John Carver"]}),
+    ],
+}
+
+
+def png(width, height):
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(out, format="PNG")
+    return out.getvalue()
+
+
+def form(request):
+    """The fields of a multipart body: text as text, a file as (name, type, bytes)."""
+    message = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + request.headers["content-type"].encode() + b"\r\n\r\n" + request.content)
+    fields = {}
+    for part in message.iter_parts():
+        payload = part.get_payload(decode=True)
+        name = part.get_param("name", header="content-disposition")
+        fields[name] = (part.get_filename(), part.get_content_type(), payload) if part.get_filename() else payload.decode()
+    return fields
 
 
 @pytest.fixture
@@ -70,11 +127,18 @@ def settings(monkeypatch):
 
 @pytest.fixture
 def fake(settings, monkeypatch):
-    state = SimpleNamespace(writes=[], logins=0, expire_first=False, media_auth=[])
+    state = SimpleNamespace(
+        writes=[], logins=0, expire_first=False, media_auth=[], media=b"\x89PNG", conf=None, conf_auth=[], history_reads=[], refuse=None,
+    )
 
     def answer(method: str, path: str, query: dict, body: dict | None):
         if method != "GET":
-            state.writes.append((method, path, body))
+            state.writes.append((method, path + (f"?{httpx.QueryParams(query)}" if query else ""), body))
+            if path.endswith("/attachments"):
+                name, _, data = body["attached_file"]
+                return {"name": name, "size": len(data), "url": f"https://taiga.example.com/media/attachments/9/{name}?token=abc#_taiga-refresh=def"}
+            if path.startswith("history/"):
+                return {}
             return {**ITEM, "ref": 77, **body}
         if path == "users/me":
             return {"id": 5}
@@ -89,15 +153,22 @@ def fake(settings, monkeypatch):
         if path.endswith("/attachments"):
             return ATTACHMENTS
         if path.startswith("history/"):
-            return []
+            state.history_reads.append(path)
+            entries = HISTORY.get(path, [])
+            # Taiga's type=comment keeps the entries that carry a comment, deleted ones too.
+            return [e for e in entries if e["comment"]] if query.get("type") == "comment" else entries
         if path in ("issues", "userstories", "tasks"):
-            return ITEMS.get((path, int(query["project"])), [])
+            items = ITEMS.get((path, int(query["project"])), [])
+            return [i for i in items if i["modified_date"] >= query.get("modified_date__gte", "")]
         return {"issues/1028": ISSUE, "userstories/300": STORY, "tasks/400": TASK}.get(path)
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.url.host == "media.example.com":
             state.media_auth.append(request.headers.get("Authorization"))
-            return httpx.Response(404) if request.url.path.endswith("gone.png") else httpx.Response(200, content=b"\x89PNG")
+            return httpx.Response(404) if request.url.path.endswith("gone.png") else httpx.Response(200, content=state.media)
+        if request.url.path == "/conf.json":
+            state.conf_auth.append(request.headers.get("Authorization"))
+            return httpx.Response(404, text="Not found") if state.conf is None else httpx.Response(200, json=state.conf)
         path = request.url.path.removeprefix("/api/v1/")
         if path == "auth":
             state.logins += 1
@@ -105,7 +176,13 @@ def fake(settings, monkeypatch):
         if request.headers.get("Authorization") == "Bearer t1" and state.expire_first:
             state.expire_first = False
             return httpx.Response(401, json={})
-        found = answer(request.method, path, dict(request.url.params), json.loads(request.content) if request.content else None)
+        if request.method != "GET" and state.refuse:
+            return httpx.Response(state.refuse, text="<html>refused</html>")
+        if request.headers.get("content-type", "").startswith("multipart/"):
+            body = form(request)
+        else:
+            body = json.loads(request.content) if request.content else None
+        found = answer(request.method, path, dict(request.url.params), body)
         return httpx.Response(404, json={}) if found is None else httpx.Response(200, json=found)
 
     use(monkeypatch, handle)
@@ -285,3 +362,198 @@ def test_a_missing_or_malformed_setting_is_named(settings, monkeypatch):
     monkeypatch.delenv("TAIGA_PASSWORD")
     with pytest.raises(RuntimeError, match=r"Not set: TAIGA_USERNAME, TAIGA_PASSWORD\."):
         taiga_mcp.Taiga()
+
+
+async def test_a_file_is_uploaded_to_the_item_and_an_image_comes_back_as_markdown_with_its_whole_link(fake, tmp_path):
+    shot = tmp_path / "mic [1].png"
+    shot.write_bytes(b"\x89PNG data")
+    result = await taiga_mcp.attach_file("22", 42, str(shot), "Before the fix")
+    assert result == (
+        "Attached mic [1].png (9 bytes) to #42 Mic missing.\n"
+        # the token and the fragment Taiga's page renews it with are both kept
+        "To show it in a comment or description: "
+        "![mic \\[1\\].png](https://taiga.example.com/media/attachments/9/mic [1].png?token=abc#_taiga-refresh=def)"
+    )
+    notes = tmp_path / "notes.txt"
+    notes.write_text("steps")
+    assert await taiga_mcp.attach_file("22", 51, str(notes)) == "Attached notes.txt (5 bytes) to #51 Card form."
+    assert fake.writes == [
+        ("POST", "issues/attachments", {
+            "project": "22", "object_id": "1028", "description": "Before the fix", "attached_file": ("mic [1].png", "image/png", b"\x89PNG data"),
+        }),
+        ("POST", "tasks/attachments", {"project": "22", "object_id": "400", "description": "", "attached_file": ("notes.txt", "text/plain", b"steps")}),
+    ]
+    assert fake.conf_auth == [None]  # the site's settings are read once, and without the login
+
+
+async def test_a_file_that_is_not_regular_or_too_big_is_not_uploaded(fake, tmp_path):
+    with pytest.raises(ValueError, match="is not a regular file"):
+        await taiga_mcp.attach_file("22", 42, str(tmp_path))
+    with pytest.raises(ValueError, match="No file at"):
+        await taiga_mcp.attach_file("22", 42, str(tmp_path / "missing.png"))
+    big = tmp_path / "big.mov"
+    with big.open("wb") as f:
+        f.truncate(10 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match=r"big\.mov is 10485761 bytes, over the upload limit of 10485760 bytes \(10 MB\)"):
+        await taiga_mcp.attach_file("22", 42, str(big))
+    assert fake.writes == []
+
+
+async def test_the_sites_own_upload_limit_wins_over_the_default(fake, tmp_path):
+    fake.conf = {"maxUploadFileSize": 100}
+    (tmp_path / "ok.txt").write_bytes(b"x" * 100)
+    (tmp_path / "over.txt").write_bytes(b"x" * 101)
+    await taiga_mcp.attach_file("22", 42, str(tmp_path / "ok.txt"))
+    with pytest.raises(ValueError, match="over the upload limit of 100 bytes"):
+        await taiga_mcp.attach_file("22", 42, str(tmp_path / "over.txt"))
+    assert len(fake.writes) == 1
+
+
+async def test_a_file_taiga_finds_too_big_is_said_so_plainly(fake, tmp_path):
+    fake.refuse = 413
+    (tmp_path / "a.txt").write_text("x")
+    with pytest.raises(ValueError, match=r"^Taiga refused a\.txt \(1 bytes\) as too large\.$"):
+        await taiga_mcp.attach_file("22", 42, str(tmp_path / "a.txt"))
+
+
+async def test_each_comment_is_shown_with_its_id_and_a_deleted_one_not_at_all(fake):
+    text = (await taiga_mcp.get_item("22", 42))[0]
+    assert (
+        "Comments (2, oldest first):\n"
+        "- 2026-11-21T08:00 UTC, John Carver [id c1]: Seen on dev.\n"
+        "- 2026-11-22T09:30 UTC, Adam Hollis (edited) [id c2]: Fixed?\n"
+    ) in text
+    assert "Old note" not in text
+
+
+async def test_the_accounts_own_comment_is_edited_or_deleted_by_its_id(fake):
+    assert await taiga_mcp.edit_comment("22", 42, " c1 ", "Seen on dev and prod.") == "Edited comment c1 on #42 Mic missing."
+    assert await taiga_mcp.delete_comment("22", 42, "c1") == "Deleted comment c1 on #42 Mic missing."
+    assert fake.writes == [
+        ("POST", "history/issue/1028/edit_comment?id=c1", {"comment": "Seen on dev and prod."}),
+        ("POST", "history/issue/1028/delete_comment?id=c1", None),
+    ]
+
+
+async def test_a_comment_that_is_someone_elses_gone_or_unknown_is_not_changed(fake):
+    for call, error in (
+        (taiga_mcp.edit_comment("22", 42, "c2", "x"), r"^Comment c2 on #42 is by Adam Hollis\. Only this account's own comments can be changed\.$"),
+        (taiga_mcp.delete_comment("22", 42, "c2"), "Only this account's own comments can be changed"),
+        (taiga_mcp.delete_comment("22", 42, "h4"), "Comment h4 on #42 has been deleted"),
+        (taiga_mcp.delete_comment("22", 42, "h3"), "#42 has no comment 'h3'. get_item lists each comment with its id"),  # a status change
+        (taiga_mcp.edit_comment("22", 42, "c1", " "), "The comment is empty. To remove it, use delete_comment"),
+    ):
+        with pytest.raises(ValueError, match=error):
+            await call
+    assert fake.writes == []
+
+
+async def test_taiga_refusing_a_comment_change_is_said_plainly(fake):
+    fake.refuse = 403
+    with pytest.raises(ValueError, match=r"^Taiga refused: only this account's own comments can be changed, and c1 is not one\.$"):
+        await taiga_mcp.delete_comment("22", 42, "c1")
+
+
+async def test_an_update_sends_every_change_and_the_comment_in_one_patch_with_the_version(fake):
+    result = await taiga_mcp.update_item(
+        "22", 42, comment="Fixed on dev.", status="ready for test", assigned_to="carver", subject=" Mic gone ", description="Steps",
+        tags=["audio"], severity="critical", priority="LOW",
+    )
+    assert result == (
+        "Updated #42 Mic missing: status from New to Ready for test; assigned to John Carver (was unassigned); severity from Minor to "
+        "Critical; priority from High to Low; title to 'Mic gone'; description replaced; tags set to audio; commented."
+    )
+    await taiga_mcp.update_item("22", 50, comment="Over to nobody", assigned_to="unassigned", tags=[])
+    assert fake.writes == [
+        ("PATCH", "issues/1028", {
+            "version": 7, "status": 2, "assigned_to": 5, "severity": 2, "priority": 2, "subject": "Mic gone", "description": "Steps",
+            "tags": ["audio"], "comment": "Fixed on dev.",
+        }),
+        ("PATCH", "userstories/300", {"version": 7, "assigned_to": None, "assigned_users": [], "tags": [], "comment": "Over to nobody"}),
+    ]
+
+
+async def test_an_update_that_cannot_be_made_as_asked_changes_nothing(fake):
+    for error, args in (
+        (r"matches 2 members: Adam Brierley \(adamb\), Adam Hollis \(hollis\)", {"assigned_to": "Adam", "comment": "x"}),
+        ("No priority 'Urgent'. Priorities: High, Low", {"priority": "Urgent", "comment": "x"}),
+        ("No issue status 'Done'", {"status": "Done", "comment": "x"}),
+        ("Nothing to change", {}),
+        ("The comment is empty", {"comment": " "}),
+        ("The subject is empty", {"subject": ""}),
+        ('No name given in assigned_to. Use "unassigned"', {"assigned_to": " "}),
+    ):
+        with pytest.raises(ValueError, match=error):
+            await taiga_mcp.update_item("22", 42, **args)
+    with pytest.raises(ValueError, match="#51 is a task: only an issue has a severity and a priority"):
+        await taiga_mcp.update_item("22", 51, severity="Minor")
+    assert fake.writes == []
+
+
+async def test_a_wide_image_is_shrunk_to_the_width_asked_and_zero_keeps_it_whole(fake):
+    from PIL import Image
+
+    fake.media = png(1400, 200)
+    _, image = await taiga_mcp.get_item("22", 42)
+    assert Image.open(io.BytesIO(image.data)).size == (700, 100)
+    _, image = await taiga_mcp.get_item("22", 42, max_image_width=350)
+    assert Image.open(io.BytesIO(image.data)).size == (350, 50)
+    _, image = await taiga_mcp.get_item("22", 42, max_image_width=0)
+    assert image.data == fake.media
+    fake.media = png(300, 40)
+    assert (await taiga_mcp.get_item("22", 42))[1].data == fake.media  # narrow enough already
+
+
+async def test_without_pillow_an_image_comes_whole_with_a_note(fake, monkeypatch):
+    fake.media = png(1400, 200)
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    text, image = await taiga_mcp.get_item("22", 42)
+    assert image.data == fake.media
+    assert "Images are at their own size: shrinking them needs Pillow (pip install 'taiga-mcp-lite[images]')." in text
+    assert "Pillow" not in (await taiga_mcp.get_item("22", 42, max_image_width=0))[0]
+
+
+async def test_statuses_are_listed_in_taigas_order_with_the_closed_ones_marked(fake):
+    assert await taiga_mcp.list_statuses("website-redesign", "issue") == (
+        "Issue statuses in Website Redesign:\n- New\n- Ready for test\n- Closed (closed)\n- Rejected (closed)"
+    )
+    assert await taiga_mcp.list_statuses("22", "story") == "User story statuses in Website Redesign:\n- New\n- Ready\n- Done (closed)"
+
+
+async def test_members_are_listed_by_name_with_their_username_and_deactivated_ones_marked(fake):
+    assert await taiga_mcp.list_members("22") == (
+        "Members of Website Redesign (6):\n- Adam Brierley (adamb)\n- Adam Hollis (hollis)\n- Adam Quist (quist) (deactivated)\n"
+        "- Ann Lee (ann)\n- Ann Leeson (leeson)\n- John Carver (john)"
+    )
+
+
+async def test_the_history_shows_status_assignee_and_comment_changes_oldest_first_and_nothing_else(fake):
+    assert await taiga_mcp.get_history("22", 42) == (
+        "#42 Mic missing: 4 status, assignee and comment changes, oldest first.\n"
+        "- 2026-11-20T10:00 UTC, Adam Hollis: status from New to Ready for test; assignee from unassigned to John Carver\n"
+        "- 2026-11-21T08:00 UTC, John Carver: comment [id c1]: Seen on dev.\n"
+        "- 2026-11-22T09:30 UTC, Adam Hollis: comment (edited) [id c2]: Fixed?\n"
+        "- 2026-11-23T10:00 UTC, John Carver: a comment [id h4], deleted 2026-11-23T11:00 UTC"
+    )
+    # A story's assignees are all named, from assigned_users rather than its main assignee.
+    assert (await taiga_mcp.get_history("22", 50)).endswith(
+        "- 2026-11-22T08:00 UTC, John Carver: assignee from John Carver to John Carver, Ann Lee"
+    )
+
+
+async def test_a_listing_shows_each_items_comments_and_the_time_of_the_last(fake):
+    lines = (await taiga_mcp.list_items("22", "issue", "all")).splitlines()
+    assert lines[1].endswith("| updated 2026-12-02 | 2 comments, last 2026-11-25T14:05 UTC")  # the deleted one is not counted
+    assert lines[2].endswith("| no comments")
+    assert (await taiga_mcp.list_items("22", "story")).endswith("| no comments")
+    assert "history/userstory/300" not in fake.history_reads  # a story's total_comments of 0 is taken at its word
+
+
+async def test_a_listing_can_keep_to_items_changed_since_a_date(fake):
+    listing = await taiga_mcp.list_items("22", "issue", "all", updated_since="2026-12-01")
+    assert listing.startswith("1 of 1 issues (all, changed since 2026-12-01).") and refs(listing) == ["#41"]
+    assert await taiga_mcp.list_items("22", "issue", updated_since="2027-01-01T00:00:00Z") == (
+        "No issue in Website Redesign has changed since 2027-01-01T00:00:00Z."
+    )
+    with pytest.raises(ValueError, match="updated_since must be an ISO date such as 2026-12-01"):
+        await taiga_mcp.list_items("22", "issue", updated_since="last week")
