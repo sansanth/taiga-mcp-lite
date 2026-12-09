@@ -1,7 +1,7 @@
 name: Release
 
-# Push a tag like v0.1.0 to publish to TestPyPI and then, if that succeeds, to PyPI. Run the workflow by hand ("Run workflow")
-# to publish to TestPyPI only.
+# Push a tag like v0.1.0 to publish to TestPyPI, then to PyPI, then to the MCP Registry. Run the workflow by hand
+# ("Run workflow") to publish to TestPyPI only.
 # Both need a trusted publisher for this repository and workflow, and an environment of that name:
 #   PyPI (environment `pypi`): https://docs.pypi.org/trusted-publishers/
 #   TestPyPI (environment `testpypi`): the same, registered at https://test.pypi.org/manage/account/publishing/
@@ -37,6 +37,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           test -f "dist/taiga_mcp_lite-${version}.tar.gz" && test -f "dist/taiga_mcp_lite-${version}-py3-none-any.whl" && test "$(ls dist | wc -l)" -eq 2
+          test "$(jq -r .version server.json)" = "$version" && test "$(jq -r '.packages[0].version' server.json)" = "$version"
       - uses: actions/upload-artifact@v7
         with:
           name: dist
@@ -77,3 +78,37 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  # The registry lists the server by name and checks the "mcp-name:" line in the README of the release now on PyPI.
+  mcp-registry:
+    if: github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.23
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
+          tar xzf "$archive" mcp-publisher
+      - run: ./mcp-publisher login github-oidc
+      # PyPI can take a little while to show a release it has just taken.
+      - name: Publish to the MCP Registry
+        run: |
+          for attempt in 1 2 3 4 5; do
+            ./mcp-publisher publish && exit 0
+            sleep 30
+          done
+          exit 1

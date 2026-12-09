@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -27,7 +27,10 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true  # keyed on uv.lock, the OS and the Python version
       - run: uv sync --locked
-      - run: uv run pytest
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest --cov --cov-report=term-missing
 
   build:
     runs-on: ubuntu-latest
@@ -36,5 +39,9 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv build
       - run: uvx twine check dist/*
+      - name: server.json names the version being built
+        run: |
+          version="$(uv version --short)"
+          test "$(jq -r .version server.json)" = "$version" && test "$(jq -r '.packages[0].version' server.json)" = "$version"
       # With nothing on stdin the server starts and exits.
       - run: uvx --from dist/*.whl taiga-mcp-lite < /dev/null
